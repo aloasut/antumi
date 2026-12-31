@@ -8402,6 +8402,7 @@ export interface MessageValues {
   "PluginRuns.normalizeSettings": NoValues
   "PluginRuns.normalizeKey": NoValues
   "PluginRuns.envCredential": NoValues
+  "PluginRuns.renewCredential": NoValues
   "PluginCheckin.title": NoValues
   "PluginCheckin.of": { name: unknown }
   "PluginCheckin.enable": NoValues

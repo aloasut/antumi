@@ -113,9 +113,14 @@ type InstanceState = {
   lastRefresh: number
 }
 
-type Ready = { provider: SourceProvider; settings: SourceSettings; credential: SourceCredential }
+type Ready = { provider: SourceProvider; instance: string; settings: SourceSettings; credential: SourceCredential }
 
 const stateKey = (provider: string, instance: string) => `${provider}/${instance}`
+
+const samePayload = (a: SourceCredential, b: SourceCredential) => {
+  const entries = Object.entries(a.payload)
+  return a.kind === b.kind && entries.length === Object.keys(b.payload).length && entries.every(([key, value]) => b.payload[key] === value)
+}
 
 // An image's name comes from the tracker and ends up in prompts: one plain line, kept short.
 const imageName = (name: string) =>
@@ -153,6 +158,8 @@ export class SourceService {
   // What each issue conversation's agent is to start with, kept until it has: the user's note
   // (null for the default one), references and images. Gone after a restart, when a retry starts afresh.
   private readonly investigating = new Map<string, { note: string | null; references?: ChatReference[]; images: readonly string[]; running: boolean }>()
+
+  private readonly renewals = new Map<string, Promise<SourceCredential | null>>()
 
   constructor(
     private providers: readonly SourceProvider[],
@@ -238,7 +245,7 @@ export class SourceService {
       image: async (ref: SourceCommentImage) => {
         if (!ready.provider.image) return null
         try {
-          const raw = await this.call((signal) => ready.provider.image!(ready.settings, ready.credential, source.key, ref.id, AbortSignal.any([signal, abort])), FETCH_TIMEOUT_MS)
+          const raw = await this.signedIn(ready, (credential, signal) => ready.provider.image!(ready.settings, credential, source.key, ref.id, AbortSignal.any([signal, abort])), FETCH_TIMEOUT_MS)
           check()
           return (await this.storeImages([{ name: raw.name || ref.name, bytes: raw.bytes }], 'store')).images[0] ?? null
         } catch (error) {
@@ -248,7 +255,7 @@ export class SourceService {
       },
       comments: async (options: SourceCommentOptions) => {
         if (!ready.provider.comments) throw new Rejection('source-comments-unsupported')
-        const result = await this.call((signal) => ready.provider.comments!(ready.settings, ready.credential, source.key, AbortSignal.any([signal, abort]), options), FETCH_TIMEOUT_MS)
+        const result = await this.signedIn(ready, (credential, signal) => ready.provider.comments!(ready.settings, credential, source.key, AbortSignal.any([signal, abort]), options), FETCH_TIMEOUT_MS)
         check()
         return result
       }
@@ -439,7 +446,7 @@ export class SourceService {
     }
     state.lastRefresh = this.now()
     const { generation } = state
-    const done = this.call((signal) => ready.provider.list(ready.settings, ready.credential, AbortSignal.any([signal, state.controller.signal])))
+    const done = this.signedIn(ready, (credential, signal) => ready.provider.list(ready.settings, credential, AbortSignal.any([signal, state.controller.signal])))
       .then(
         (issues) => {
           if (state.generation === generation) {
@@ -490,7 +497,7 @@ export class SourceService {
       if (ready.provider.commentSync !== 1 || !ready.provider.comments) throw new Rejection('source-comments-unsupported')
       const abort = this.state(id, instance).controller.signal
       try {
-        const page = await this.call((signal) => ready.provider.comments!(ready.settings, ready.credential, key, AbortSignal.any([signal, abort]), options), FETCH_TIMEOUT_MS)
+        const page = await this.signedIn(ready, (credential, signal) => ready.provider.comments!(ready.settings, credential, key, AbortSignal.any([signal, abort]), options), FETCH_TIMEOUT_MS)
         check()
         const parsed = SourceCommentPage.safeParse(page)
         if (!parsed.success) throw new Rejection('source-request-failed', 'invalid issue comments')
@@ -796,7 +803,7 @@ export class SourceService {
   private async fetch(ready: Ready, key: string, abort: AbortSignal, images = true, keep: 'store' | 'hold' = 'store'): Promise<Fetched> {
     let raw: SourceIssueDetail
     try {
-      raw = await this.call((signal) => ready.provider.fetch(ready.settings, ready.credential, key, AbortSignal.any([signal, abort]), ...(images ? [] : [{ images: false }])), FETCH_TIMEOUT_MS)
+      raw = await this.signedIn(ready, (credential, signal) => ready.provider.fetch(ready.settings, credential, key, AbortSignal.any([signal, abort]), ...(images ? [] : [{ images: false }])), FETCH_TIMEOUT_MS)
     } catch (error) {
       throw sourceRejection(error)
     }
@@ -849,6 +856,43 @@ export class SourceService {
     return run(AbortSignal.timeout(timeoutMs))
   }
 
+  // A call with the source's credential. One the tracker no longer takes is renewed where the plugin
+  // can, and the call made again, once: it was refused, so nothing of it happened.
+  private async signedIn<T>(ready: Ready, run: (credential: SourceCredential, signal: AbortSignal) => Promise<T>, timeoutMs?: number): Promise<T> {
+    const { generation } = this.state(ready.provider.id, ready.instance)
+    try {
+      return await this.call((signal) => run(ready.credential, signal), timeoutMs)
+    } catch (error) {
+      if (sourceProblem(error).code !== 'auth-failed') throw error
+      const renewed = await this.renewed(ready, generation)
+      if (!renewed) throw error
+      return await this.call((signal) => run(renewed, signal), timeoutMs)
+    }
+  }
+
+  // The credential to use in place of one that was refused. Calls that fail together share one
+  // renewal, and one that failed with a credential since replaced takes the new one. One from the
+  // environment is not Antumi's to replace.
+  private async renewed({ provider, instance, settings, credential }: Ready, generation: number): Promise<SourceCredential | null> {
+    const current = () => !this.paused.has(provider.id) && this.state(provider.id, instance).generation === generation
+    if (!provider.renewCredential || !current()) return null
+    const stored = this.credentials.get(provider.id, instance)
+    if (!stored || this.credential(provider, instance)?.source !== 'store') return null
+    if (!samePayload(stored, credential)) return stored
+    const key = stateKey(provider.id, instance)
+    const underway = this.renewals.get(key)
+    if (underway) return underway
+    const { signal: abort } = this.state(provider.id, instance).controller
+    const renewal = this.call((signal) => provider.renewCredential!(settings, credential, AbortSignal.any([signal, abort])), CALL_TIMEOUT_MS).then(async (next) => {
+      // Signed in anew or out meanwhile: what the user did stands.
+      if (!next || !current()) return null
+      await this.credentials.set(provider.id, instance, { kind: next.kind, payload: { ...next.payload }, account: stored.account, updatedAt: this.now() })
+      return next
+    }).finally(() => { if (this.renewals.get(key) === renewal) this.renewals.delete(key) })
+    this.renewals.set(key, renewal)
+    return renewal
+  }
+
   private async checkedKey(provider: SourceProvider, rawKey: string): Promise<string> {
     const key = await provider.normalizeKey?.(rawKey) ?? rawKey
     if (!SOURCE_KEY_PATTERN.test(key)) {
@@ -895,7 +939,7 @@ export class SourceService {
     const provider = this.providers.find((candidate) => candidate.id === id)
     const configured = provider ? this.configured(provider, instance) : null
     const found = provider && configured?.enabled ? this.credential(provider, instance) : null
-    return provider && configured && found ? { provider, settings: configured.settings, credential: found.credential } : null
+    return provider && configured && found ? { provider, instance, settings: configured.settings, credential: found.credential } : null
   }
 
   // A provider whose required settings all have defaults has a usable default instance without
@@ -1061,14 +1105,14 @@ export class SourceService {
   writer(source: TaskSource) {
     const ready = this.ready(source.provider, source.instance)
     if (!ready || !this.writes(ready.provider)) return null
-    const { provider, settings, credential } = ready
-    const run = <T>(write: (signal: AbortSignal) => Promise<unknown>, schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } }) =>
+    const { provider, settings } = ready
+    const run = <T>(write: (credential: SourceCredential, signal: AbortSignal) => Promise<unknown>, schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } }) =>
       this.track(source.provider, async () => {
         const check = this.guard(source.provider, source.instance)
         const abort = this.state(source.provider, source.instance).controller.signal
         let raw: unknown
         try {
-          raw = await this.call((signal) => write(AbortSignal.any([signal, abort])), CALL_TIMEOUT_MS * 3)
+          raw = await this.signedIn(ready, (credential, signal) => write(credential, AbortSignal.any([signal, abort])), CALL_TIMEOUT_MS * 3)
         } catch (error) {
           throw sourceRejection(error)
         }
@@ -1082,11 +1126,11 @@ export class SourceService {
       comments: !!provider.comment,
       // Whether the plugin writes mentions itself; otherwise they go before the text as @name.
       mentions,
-      transitions: () => run((signal) => provider.transitions!(settings, credential, source.key, signal), SourceTransitions),
-      transition: (id: string, values?: SourceTransitionValues) => run((signal) => provider.transition!(settings, credential, source.key, id, signal, values), SourceStatusResult),
+      transitions: () => run((credential, signal) => provider.transitions!(settings, credential, source.key, signal), SourceTransitions),
+      transition: (id: string, values?: SourceTransitionValues) => run((credential, signal) => provider.transition!(settings, credential, source.key, id, signal, values), SourceStatusResult),
       comment: (markdown: string, writeId: string, people: readonly SourceUser[] = []) => !provider.comment
         ? Promise.reject(new Rejection('source-writeback-no-comments', `${provider.name} 不支持发评论`))
-        : run((signal) => provider.comment!(settings, credential, source.key, { markdown: markdown.slice(0, MAX_WRITEBACK_COMMENT), writeId, ...(mentions && people.length ? { mentions: people } : {}) }, signal), SourceCommentResult)
+        : run((credential, signal) => provider.comment!(settings, credential, source.key, { markdown: markdown.slice(0, MAX_WRITEBACK_COMMENT), writeId, ...(mentions && people.length ? { mentions: people } : {}) }, signal), SourceCommentResult)
     }
   }
 
