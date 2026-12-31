@@ -229,6 +229,38 @@ describe('SourceService', () => {
       expect(credentials.get('demo', 'default')).toBeNull()
     })
 
+    it('does not undo a sign-out still being written', async () => {
+      let answer = (_credential: SourceCredential) => {}
+      const valid = await expiring(() => new Promise((resolve) => { answer = resolve }))
+      valid.clear()
+      const shown = service.issue('demo', 'default', 'D-1')
+      const refused = expect(shown).rejects.toThrow()
+      await until(() => renewals.length > 0 || undefined)
+      const out = service.disconnect('demo', 'default')
+      answer({ kind: 'token', payload: { token: 'new' } })
+      await Promise.all([out, refused])
+      expect(credentials.get('demo', 'default')).toBeNull()
+    })
+
+    it('never sends what the user signed in with anew to the site from before', async () => {
+      const valid = await expiring(async () => null)
+      const sent: string[] = []
+      Object.assign(demo, { writeback: 1 })
+      demo.transitions = async (settings, credential) => {
+        sent.push(`${settings.site} ${credential.payload.token}`)
+        throw new SourceError('auth-failed', 'expired')
+      }
+      demo.transition = async () => ({ status: 'Doing', statusCategory: 'doing' })
+      demo.comment = async () => ({ id: '7', url: null })
+      const writer = service.writer({ provider: 'demo', instance: 'default', name: 'Demo', key: 'D-1', url: 'https://demo.test/issues/D-1' })
+      valid.add('better')
+      await service.saveSettings({ provider: 'demo', instance: 'default', settings: { site: 'https://other.test' } })
+      await signIn('better')
+      expect(credentials.get('demo', 'default')?.payload).toEqual({ token: 'better' })
+      await expect(writer?.transitions()).rejects.toMatchObject({ reason: 'source-auth-failed' })
+      expect(sent).toEqual(['https://demo.test good'])
+    })
+
     it('is not asked for one from the environment', async () => {
       const valid = await expiring(async () => null)
       env.DEMO_TOKEN = 'from-env'

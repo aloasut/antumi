@@ -113,7 +113,8 @@ type InstanceState = {
   lastRefresh: number
 }
 
-type Ready = { provider: SourceProvider; instance: string; settings: SourceSettings; credential: SourceCredential }
+// generation: the state's when this was read; settings and credential belong together only while it holds.
+type Ready = { provider: SourceProvider; instance: string; generation: number; settings: SourceSettings; credential: SourceCredential }
 
 const stateKey = (provider: string, instance: string) => `${provider}/${instance}`
 
@@ -859,12 +860,11 @@ export class SourceService {
   // A call with the source's credential. One the tracker no longer takes is renewed where the plugin
   // can, and the call made again, once: it was refused, so nothing of it happened.
   private async signedIn<T>(ready: Ready, run: (credential: SourceCredential, signal: AbortSignal) => Promise<T>, timeoutMs?: number): Promise<T> {
-    const { generation } = this.state(ready.provider.id, ready.instance)
     try {
       return await this.call((signal) => run(ready.credential, signal), timeoutMs)
     } catch (error) {
       if (sourceProblem(error).code !== 'auth-failed') throw error
-      const renewed = await this.renewed(ready, generation)
+      const renewed = await this.renewed(ready)
       if (!renewed) throw error
       return await this.call((signal) => run(renewed, signal), timeoutMs)
     }
@@ -873,7 +873,7 @@ export class SourceService {
   // The credential to use in place of one that was refused. Calls that fail together share one
   // renewal, and one that failed with a credential since replaced takes the new one. One from the
   // environment is not Antumi's to replace.
-  private async renewed({ provider, instance, settings, credential }: Ready, generation: number): Promise<SourceCredential | null> {
+  private async renewed({ provider, instance, generation, settings, credential }: Ready): Promise<SourceCredential | null> {
     const current = () => !this.paused.has(provider.id) && this.state(provider.id, instance).generation === generation
     if (!provider.renewCredential || !current()) return null
     const stored = this.credentials.get(provider.id, instance)
@@ -886,8 +886,8 @@ export class SourceService {
     const renewal = this.call((signal) => provider.renewCredential!(settings, credential, AbortSignal.any([signal, abort])), CALL_TIMEOUT_MS).then(async (next) => {
       // Signed in anew or out meanwhile: what the user did stands.
       if (!next || !current()) return null
-      await this.credentials.set(provider.id, instance, { kind: next.kind, payload: { ...next.payload }, account: stored.account, updatedAt: this.now() })
-      return next
+      const kept = await this.credentials.replace(provider.id, instance, stored, { kind: next.kind, payload: { ...next.payload }, account: stored.account, updatedAt: this.now() })
+      return kept ? next : null
     }).finally(() => { if (this.renewals.get(key) === renewal) this.renewals.delete(key) })
     this.renewals.set(key, renewal)
     return renewal
@@ -939,7 +939,7 @@ export class SourceService {
     const provider = this.providers.find((candidate) => candidate.id === id)
     const configured = provider ? this.configured(provider, instance) : null
     const found = provider && configured?.enabled ? this.credential(provider, instance) : null
-    return provider && configured && found ? { provider, instance, settings: configured.settings, credential: found.credential } : null
+    return provider && configured && found ? { provider, instance, generation: this.state(id, instance).generation, settings: configured.settings, credential: found.credential } : null
   }
 
   // A provider whose required settings all have defaults has a usable default instance without
