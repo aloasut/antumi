@@ -94,7 +94,7 @@ SDK 0.26.0 起，`options` 的一项可以带 `inputs: [{ key, type: 'number', l
 
 - 规则不调用 `transition`，记一条失败「缺少「本次消耗工时」，请补填后重试」，不自动重试；用户在这条记录上填好再点「重试」。没填也能重试：可能已经在平台上补过，重试时会重新读一次。
 - 手动改状态时，输入框跟在状态选择后面，填完才能写入。
-- 填的值必须大于 0，按 `key` 放在 `transition` 的 `values` 里（SDK 里是第六个参数 `request.values`）。旧版 Antumi 不认识 `inputs`，会不带值直接调用，插件这时要报错说明缺什么。
+- 填的值必须大于 0，按 `key` 放在 `transition` 的 `values` 里（SDK 里是第六个参数 `request.values`）；只传这时还缺的，用户已经在平台上补过的不再传，免得重复登记。旧版 Antumi 不认识 `inputs`，会不带值直接调用，插件这时要报错说明缺什么。
 
 SDK 0.6.0 起，来源还可以声明 `writebackRules`，告诉设置页每个阶段（`start`、`review`、`done`）怎么填状态：
 

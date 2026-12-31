@@ -143,6 +143,14 @@ describe('source writeback', () => {
       expect(await writeback.retry(failed.id)).toMatchObject({ state: 'sent' })
     })
 
+    it('leaves out what was filled in once the tracker no longer asks for it', async () => {
+      transitions = asking()
+      const failed = await writeback.transition(target, '41')
+      transitions = open
+      expect(await writeback.retry(failed.id, { spent: 2 })).toMatchObject({ state: 'sent' })
+      expect(filled).toEqual([undefined])
+    })
+
     it('asks again when the filled in move fails', async () => {
       transitions = asking()
       transitionFailures = 1

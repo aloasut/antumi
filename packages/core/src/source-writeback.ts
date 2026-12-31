@@ -490,7 +490,7 @@ export class SourceWriteback {
     if (missing) return { write: this.save(this.record(owner, 'status', trigger, option.name, null, { state: 'failed', reason: `缺少${missing}，请补填后重试`, ...extra, inputs: option.inputs })), again: false }
     const write = this.save(this.record(owner, 'status', trigger, option.name, null, { state: 'pending', ...extra }))
     try {
-      const result = await writer.transition(option.id, values)
+      const result = await writer.transition(option.id, askedFor(option, values))
       return { write: this.save({ ...write, state: 'sent', result: result.status, updatedAt: this.now() }), again: false }
     } catch (error) {
       // A move is safe to try again: the next one reads where the issue is first.
@@ -560,6 +560,11 @@ const skipped = (skip: 'already' | 'backwards', transitions: SourceTransitions) 
 // The names of what a move still needs filled in, or null when it has it all.
 const missingInputs = (option: SourceTransitionOption, values: SourceTransitionValues = {}) =>
   option.inputs?.filter((input) => values[input.key] === undefined).map((input) => `「${input.label}」`).join('、') || null
+// Only what the move asks for now: hours the user has logged on the tracker since would count twice.
+const askedFor = (option: SourceTransitionOption, values: SourceTransitionValues = {}): SourceTransitionValues | undefined => {
+  const asked = Object.entries(values).filter(([key]) => option.inputs?.some((input) => input.key === key))
+  return asked.length ? Object.fromEntries(asked) : undefined
+}
 const holders = (facts: SourceTransitions) => (facts.assignees ?? []).map((user) => user.name || user.id).join('、')
 const notMine = (facts: SourceTransitions) => `事项现在归 ${holders(facts)}，不归你，没有改动`
 
