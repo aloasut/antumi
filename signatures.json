@@ -108,5 +108,16 @@
     "comment": "https://github.com/flyhero/antumi/pull/830#issuecomment-8241306527",
     "text": "I have read and agree to the Antumi Contributor License Agreement 1.0",
     "shownAt": "https://github.com/flyhero/antumi/pull/830#issuecomment-8227756791"
+  },
+  {
+    "githubId": 49548316,
+    "login": "ifwlzs",
+    "claVersion": "1.0",
+    "claCommit": "3b07dc1b4cbafeb0ae528f2374e2ce5c5c07c82e",
+    "signedAt": "2026-12-31T03:39:04Z",
+    "commentId": 8243238103,
+    "comment": "https://github.com/flyhero/antumi/pull/1001#issuecomment-8243238103",
+    "text": "I have read and agree to the Antumi Contributor License Agreement 1.0",
+    "shownAt": "https://github.com/flyhero/antumi/pull/1001"
   }
 ]
