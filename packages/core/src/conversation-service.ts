@@ -5687,8 +5687,10 @@ export class ConversationService {
     const route = providerId === null ? null : conversationRoute(providerId, this.routeFor(conversation, conversation.agent), this.providers?.get(providerId)?.name ?? this.store.latestStage(conversation.id, conversation.agent)?.route?.name ?? null)
     const preparing = this.preparingOf(conversation)
     const providerChangePending = Boolean(chosen.providerExplicit && (this.store.latestStage(conversation.id, conversation.agent)?.route?.providerId ?? null) !== providerId)
+    // Newest by insertion: the wall clock may step back between stages.
+    const planOnly = this.store.lastStage(conversation.id)?.planOnly ?? false
     return {
-      ...conversation, providerChangePending,
+      ...conversation, planOnly, providerChangePending,
       ...(this.delegationStatus ? { delegation: this.delegationStatus(conversation.id) } : {}),
       ...(this.delegationDelivery ? {
         delegationDelivery: this.delegationDelivery.status(conversation.id),
